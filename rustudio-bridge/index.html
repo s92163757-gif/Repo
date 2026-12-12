@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#10131b"><title>Rustudio Bridge</title>
+<style>
+:root{color-scheme:dark;font-family:Inter,system-ui,Arial,sans-serif;background:#0d1017;color:#eef2ff}*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at top,#202b43,#0d1017 60%);min-height:100vh}.wrap{max-width:760px;margin:auto;padding:24px 16px 48px}.top{display:flex;align-items:center;gap:12px;margin:8px 0 24px}.logo{width:42px;height:42px;border-radius:14px;background:#8b9cff;color:#10131b;display:grid;place-items:center;font-weight:900;font-size:20px}.muted{color:#9ba7bd}.panel{background:#171d29;border:1px solid #30394b;border-radius:18px;padding:18px;margin:14px 0;box-shadow:0 12px 40px #0003}h1{font-size:25px;margin:0}h2{font-size:17px;margin:0 0 12px}label{display:block;font-size:13px;color:#b8c4d8;margin:12px 0 6px}input,textarea,button{font:inherit;width:100%;border-radius:11px;padding:13px;border:1px solid #39455b;background:#0e1420;color:#fff}button{background:#a9b7ff;color:#10131b;border:0;font-weight:750;margin-top:12px;cursor:pointer}button.secondary{background:#293449;color:#e9efff}button:disabled{opacity:.5}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#0b1019;border-radius:12px;padding:12px;color:#c9d5ed;font-size:12px}.status{font-size:13px;padding:9px 11px;border-radius:10px;background:#263348;color:#dce6ff}.tool{border:1px solid #354158;padding:13px;border-radius:12px;margin:10px 0}.tool p{color:#aebbd1;font-size:13px}.hidden{display:none}.warn{color:#ffcf8a;font-size:13px;line-height:1.5}.small{font-size:12px;color:#93a0b7;line-height:1.5}a{color:#bdc9ff}
+</style></head><body><main class="wrap">
+<div class="top"><div class="logo">R</div><div><h1>Rustudio Bridge</h1><div class="muted">MCP dashboard · mobile friendly</div></div></div>
+<div class="panel"><div id="status" class="status">Not connected</div><h2 style="margin-top:16px">Connect to Rustudio</h2>
+<p class="small">Paste your current Rustudio Streamable HTTP MCP endpoint below. This page keeps it in memory only; it does not save it to GitHub or browser storage.</p>
+<label for="endpoint">MCP endpoint URL (secret)</label><input id="endpoint" type="password" autocomplete="off" placeholder="https://…/api/mcp/…">
+<button id="connect">Connect & discover tools</button><button id="disconnect" class="secondary" disabled>Disconnect</button>
+<p class="warn">Security: your endpoint URL may contain an access token. Do not share screenshots or diagnostics containing it. Rotate any token you previously posted publicly.</p>
+</div>
+<section class="panel"><h2>Available tools</h2><div id="tools" class="muted">Connect to load Rustudio tools.</div></section>
+<section class="panel"><h2>Result</h2><pre id="result">No tool has been called.</pre></section>
+<section class="panel"><h2>Important limitation</h2><p class="small">This is a standalone browser dashboard, not a ChatGPT plugin and it cannot unlock ChatGPT's MCP restrictions. Browser access can be blocked by Rustudio's CORS policy or authentication requirements. If that happens, the Rustudio server needs a trusted server-side proxy; never work around this by publishing the token.</p></section>
+<script>
+const $=id=>document.getElementById(id);let endpoint='',sessionId='',requestId=0,tools=[];
+function status(s){$('status').textContent=s}
+function safeText(v){return typeof v==='string'?v:JSON.stringify(v,null,2)}
+async function rpc(method,params={}){
+ const body={jsonrpc:'2.0',id:++requestId,method,params};
+ const headers={'Content-Type':'application/json','Accept':'application/json, text/event-stream'};
+ if(sessionId)headers['Mcp-Session-Id']=sessionId;
+ const res=await fetch(endpoint,{method:'POST',headers,body:JSON.stringify(body)});
+ const sid=res.headers.get('Mcp-Session-Id');if(sid)sessionId=sid;
+ const raw=await res.text();
+ if(!res.ok)throw new Error('HTTP '+res.status+': '+raw.slice(0,500));
+ let data;try{data=JSON.parse(raw)}catch{const line=raw.split('\n').find(x=>x.startsWith('data:'));if(line){try{data=JSON.parse(line.slice(5).trim())}catch{}}}
+ if(!data)throw new Error('MCP response was not readable JSON/SSE. '+raw.slice(0,300));
+ if(data.error)throw new Error(data.error.message||'MCP error');
+ return data.result;
+}
+function renderTools(){const root=$('tools');root.innerHTML='';if(!tools.length){root.textContent='No tools were returned.';return}
+ tools.forEach((t,i)=>{const d=document.createElement('div');d.className='tool';const title=document.createElement('strong');title.textContent=t.name;const desc=document.createElement('p');desc.textContent=t.description||'No description';const schema=t.inputSchema||{type:'object',properties:{}};const area=document.createElement('textarea');area.rows=4;area.value=JSON.stringify(Object.fromEntries(Object.entries(schema.properties||{}).filter(([k,v])=>v.default!==undefined).map(([k,v])=>[k,v.default])),null,2);area.setAttribute('aria-label','JSON arguments for '+t.name);const run=document.createElement('button');run.textContent='Run '+t.name;run.onclick=async()=>{try{const args=JSON.parse(area.value||'{}');$('result').textContent='Running…';const result=await rpc('tools/call',{name:t.name,arguments:args});$('result').textContent=safeText(result)}catch(e){$('result').textContent='Error: '+e.message}};d.append(title,desc);const hint=document.createElement('div');hint.className='small';hint.textContent='Arguments: JSON matching this tool schema';d.append(hint,area,run);root.append(d)})}
+$('connect').onclick=async()=>{endpoint=$('endpoint').value.trim();sessionId='';tools=[];if(!endpoint){status('Paste the MCP endpoint first');return}try{const u=new URL(endpoint);if(u.protocol!=='https:')throw new Error('Use an HTTPS endpoint.');status('Connecting…');await rpc('initialize',{protocolVersion:'2025-03-26',capabilities:{},clientInfo:{name:'Rustudio Bridge',version:'1.0.0'}});try{await rpc('notifications/initialized',{})}catch{}const r=await rpc('tools/list',{});tools=r.tools||[];renderTools();status('Connected · '+tools.length+' tools discovered');$('disconnect').disabled=false}catch(e){status('Connection failed');$('result').textContent='Could not connect: '+e.message+'\n\nCommon causes: server CORS policy, invalid/expired endpoint, or unsupported MCP transport. This page does not send your endpoint to any third party.';endpoint='';sessionId=''}};
+$('disconnect').onclick=()=>{endpoint='';sessionId='';tools=[];$('endpoint').value='';$('tools').textContent='Disconnected.';$('disconnect').disabled=true;status('Not connected')};
+</script></main></body></html>
